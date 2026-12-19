@@ -1,0 +1,60 @@
+name: Vermanaut QE
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, edited]
+  merge_group:
+    types: [checks_requested]
+permissions:
+  contents: read
+concurrency:
+  group: vqe-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  contract:
+    name: VQE contract
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+          ref: ${{ github.sha }}
+      - name: Bind candidate and run acceptance contract
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = "ImmaBawzz/NatureKickzVST"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -n "$BASE" && test -n "$HEAD"
+          if [[ "$GITHUB_EVENT_NAME" = pull_request ]]; then
+            test "$(git rev-parse HEAD^1)" = "$BASE"
+            test "$(git rev-parse HEAD^2)" = "$HEAD"
+          else
+            test "$GITHUB_EVENT_NAME" = merge_group && test "$HEAD" = "$GITHUB_SHA"
+            git merge-base --is-ancestor "$BASE" HEAD
+          fi
+          echo "candidate $GITHUB_SHA base $BASE head $HEAD run $GITHUB_RUN_ID attempt $GITHUB_RUN_ATTEMPT"
+          git diff --check "$BASE" HEAD
+          if git cat-file -e "$BASE:.github/vqe/contract.py" 2>/dev/null; then
+            git show "$BASE:.github/vqe/contract.py" > "$RUNNER_TEMP/contract.py"
+          else
+            git show HEAD:.github/vqe/contract.py > "$RUNNER_TEMP/contract.py"
+          fi
+          python3 -IB "$RUNNER_TEMP/contract.py"
+  verdict:
+    name: Vermanaut QE / Verdict
+    if: ${{ always() }}
+    needs: [contract]
+    permissions: {}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Require contract completion
+        env:
+          OUTCOME: ${{ needs.contract.result }}
+        run: |
+          test "$OUTCOME" = success
+          echo "Validated $GITHUB_SHA in run $GITHUB_RUN_ID attempt $GITHUB_RUN_ATTEMPT"
